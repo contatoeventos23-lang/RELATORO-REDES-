@@ -44,6 +44,24 @@
   .chip.ok{background:var(--okbg);color:var(--ok)} .chip.cu{background:var(--cultobg);color:var(--culto)}
   .chip.warn{background:var(--warnbg);color:var(--warn)}
   .cpes{padding:10px 12px;border-bottom:1px solid var(--line)}
+  .alr{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid var(--line)}
+  .alr:last-child{border-bottom:0}
+  .alr .ic{font-size:20px;line-height:1.2}
+  .alr .tx{flex:1}
+  .alr .tx b{display:block}
+  .alr .tx small{color:var(--muted);font-size:13px}
+  .dots{display:inline-flex;gap:3px;margin-top:4px;flex-wrap:wrap}
+  .dots i{width:20px;height:20px;border-radius:6px;font-style:normal;font-size:10px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;background:var(--line);color:var(--muted)}
+  .dots i.ok{background:var(--ok);color:#fff}
+  .dots i.no{background:#fde2e2;color:#b42318}
+  .abox{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:6px}
+  .abox div{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px;text-align:center}
+  .abox b{display:block;font-size:24px}
+  .abox span{font-size:12px;color:var(--muted)}
+  .abox .red b{color:#b42318}
+  .pbar{height:8px;border-radius:8px;background:var(--line);overflow:hidden;margin-top:5px}
+  .pbar span{display:block;height:100%;background:#d92d20}
+  .pbar span.ok{background:var(--ok)}
   .cpes .nm{font-weight:600;margin-bottom:6px}
   .cbts{display:flex;flex-wrap:wrap;gap:6px}
   .cst{border:2px solid var(--line);background:#fff;color:var(--muted);border-radius:10px;padding:6px 9px;font-weight:700;font-size:13px;cursor:pointer}
@@ -271,7 +289,7 @@
 
   // ============ ABAS ============
   const TABS_ADMIN = [['marcar','✅ Marcar presença'],['semana','📊 Semana'],['mes','📅 Mês'],['cursos','🎓 Cursos e dízimo'],['org','🌳 Organograma'],['cadastro','⚙️ Cadastro']];
-  const TABS_DISC  = [['marcar','✅ Marcar presença'],['semana','📊 Resumo'],['mes','📅 Mês'],['cursos','🎓 Cursos e dízimo'],['org','🌳 Organograma'],['cadastro','⚙️ Minha rede']];
+  const TABS_DISC  = [['marcar','✅ Marcar presença'],['atencao','⚠️ Atenção'],['semana','📊 Resumo'],['mes','📅 Mês'],['cursos','🎓 Cursos e dízimo'],['org','🌳 Organograma'],['cadastro','⚙️ Minha rede']];
   function startApp(){
     $('#topbar').classList.remove('hidden');
     $('#quem').textContent = S.role==='admin' ? 'Pr. Igor · visão geral' : 'Discipulador(a): ' + S.nome;
@@ -288,6 +306,7 @@
     if (S.tab==='cadastro') return viewCadastro();
     if (S.tab==='org') return viewOrg();
     if (S.tab==='cursos') return viewCursos();
+    if (S.tab==='atencao' && S.role!=='admin') return viewAtencao();
   }
 
   function weekBar(onChange){
@@ -596,6 +615,105 @@
   // ============ ORGANOGRAMA (só o Pastor) ============
   const mesesDe = (ini) => { if (!ini) return 0; const a = parse(ini), b = new Date(); return Math.max(0, (b.getFullYear()-a.getFullYear())*12 + (b.getMonth()-a.getMonth())); };
   const mesesTxt = (ini) => { const n = mesesDe(ini); return n === 1 ? '1 mês' : n + ' meses'; };
+  // ============ ATENÇÃO ============
+  const META_CELULA = 80;   // % mínimo de frequência dos membros na célula (igual à planilha)
+  const FALTAS_ALERTA = 2;  // faltas seguidas que acendem o alerta
+  function faltasSeguidas(p, semanas, k){
+    let n = 0;
+    for (const w of semanas){            // da semana mais recente para trás
+      if (p.desde && w < p.desde) break; // antes de a pessoa entrar não conta
+      const r = p.pres[w];
+      if (r && r[k]) break;
+      n++;
+    }
+    return n;
+  }
+  async function viewAtencao(){
+    app.replaceChildren(h('div',{class:'loading', text:'Procurando quem precisa de atenção…'}));
+    const hoje = new Date(), ate = iso(monday(hoje));
+    const mAtual = mondaysOfMonth(hoje.getFullYear(), hoje.getMonth()).filter(w=>w<=ate);
+    const pm = hoje.getMonth()===0 ? {y:hoje.getFullYear()-1, m:11} : {y:hoje.getFullYear(), m:hoje.getMonth()-1};
+    const mAnt = mondaysOfMonth(pm.y, pm.m);
+    let d, rows;
+    try {
+      [d, rows] = await Promise.all([
+        rpc('ig_atencao',{p_pin:S.pin, p_ate:ate, p_semanas:8}),
+        rpc('ig_relatorio',{p_pin:S.pin, p_ini:mAnt[0], p_fim:ate}).then(r=>r.linhas)]);
+    } catch(e){ return handleErr(e); }
+
+    // % da célula: mês atual; se ainda não tem semana lançada no mês, usa o mês anterior
+    const pctCel = new Map();
+    for (const [id, l] of groupBy(rows, r=>r.celula_id)){
+      let usa = l.filter(r=>mAtual.includes(r.semana)), mesNome = MESES[hoje.getMonth()];
+      if (!usa.some(r=>r.lancado)){ usa = l.filter(r=>mAnt.includes(r.semana)); mesNome = MESES[pm.m]; }
+      const f = freq(usa);
+      pctCel.set(id, {pct: f.lanc ? f.pm : null, mes: mesNome, cad: f.cad});
+    }
+
+    let cels = d.celulas || [];
+    const discs = [...new Set(cels.map(c=>c.disc_nome))];
+    if (S.role==='admin' && S.filtroDisc) cels = cels.filter(c=>c.disc_nome===S.filtroDisc);
+
+    const celAlerta = [], pessoas = [];
+    for (const c of cels){
+      const pc = pctCel.get(c.id) || {};
+      if (pc.pct != null && pc.cad > 0 && pc.pct < META_CELULA) celAlerta.push({c, ...pc});
+      for (const p of c.membros){
+        const fc = faltasSeguidas(p, c.semanas, 'c'), fu = faltasSeguidas(p, c.semanas, 'u');
+        if (fc >= FALTAS_ALERTA || fu >= FALTAS_ALERTA) pessoas.push({c, p, fc, fu});
+      }
+    }
+    pessoas.sort((a,b)=>Math.max(b.fc,b.fu)-Math.max(a.fc,a.fu));
+
+    app.replaceChildren();
+    if (S.role==='admin'){
+      app.append(h('div',{class:'toolbar'}, h('select',{style:'width:auto', onchange:(e)=>{ S.filtroDisc = e.target.value; viewAtencao(); }},
+        h('option',{value:'', text:'Todas as redes'}), discs.map(x => h('option',{value:x, text:redeLabel(x), selected: S.filtroDisc===x || null})))));
+    }
+    const nCel = pessoas.filter(x=>x.fc>=FALTAS_ALERTA).length, nCul = pessoas.filter(x=>x.fu>=FALTAS_ALERTA).length;
+    app.append(h('div',{class:'abox'},
+      h('div',{class: celAlerta.length?'red':''}, h('b',{text:String(celAlerta.length)}), h('span',{text:`célula(s) abaixo de ${META_CELULA}%`})),
+      h('div',{class: nCel?'red':''}, h('b',{text:String(nCel)}), h('span',{text:`pessoa(s) faltando na célula`})),
+      h('div',{class: nCul?'red':''}, h('b',{text:String(nCul)}), h('span',{text:`pessoa(s) faltando no culto`}))));
+
+    // ---- células abaixo da meta
+    app.append(h('h2',{class:'sec', text:`Células abaixo de ${META_CELULA}% de frequência`}));
+    const cc = h('div',{class:'card'});
+    if (!celAlerta.length) cc.append(h('div',{class:'empty', text:`✅ Todas as células estão com ${META_CELULA}% ou mais.`}));
+    for (const x of celAlerta.sort((a,b)=>a.pct-b.pct)){
+      cc.append(h('div',{class:'alr'}, h('div',{class:'ic', text:'🔴'}),
+        h('div',{class:'tx'}, h('b',{text:x.c.nome}),
+          h('small',{text:[S.role==='admin' && redeLabel(x.c.disc_nome), x.c.lider && 'Líder: '+x.c.lider, `${x.pct}% dos membros em média em ${x.mes} (meta ${META_CELULA}%)`].filter(Boolean).join(' · ')}),
+          h('div',{class:'pbar'}, h('span',{style:`width:${Math.min(100,x.pct)}%`})))));
+    }
+    app.append(cc);
+
+    // ---- pessoas
+    app.append(h('h2',{class:'sec', text:`Pessoas com ${FALTAS_ALERTA} faltas seguidas ou mais`}));
+    if (!pessoas.length) app.append(h('div',{class:'card'}, h('div',{class:'empty', text:'✅ Ninguém faltando 2 semanas seguidas. Glória a Deus!'})));
+    let redeAtual = null, cardCel = null, celAtual = null;
+    for (const x of [...pessoas].sort((a,b)=>(a.c.disc_ordem-b.c.disc_ordem)||a.c.disc_nome.localeCompare(b.c.disc_nome)||(a.c.ordem-b.c.ordem)||(Math.max(b.fc,b.fu)-Math.max(a.fc,a.fu)))){
+      if (S.role==='admin' && x.c.disc_nome !== redeAtual){ redeAtual = x.c.disc_nome; app.append(h('h2',{class:'sec', style:'font-size:15px', text:redeLabel(redeAtual)})); celAtual = null; }
+      if (x.c.id !== celAtual){
+        celAtual = x.c.id;
+        cardCel = h('div',{class:'card'}, h('div',{class:'head'}, h('div',{style:'flex:1'}, h('h3',{text:x.c.nome}), x.c.lider && h('div',{class:'sub', text:'Líder: '+x.c.lider}))));
+        app.append(cardCel);
+      }
+      const sems = x.c.semanas.slice(0, 6).filter(w => !x.p.desde || w >= x.p.desde).reverse();
+      const pinta = (k) => h('div',{class:'dots'}, sems.map(w => { const r = x.p.pres[w]; const ok = r && r[k];
+        return h('i',{class: ok?'ok':'no', title: br(parse(w)), text: ok?'✓':'✗'}); }));
+      const partes = [];
+      if (x.fc >= FALTAS_ALERTA) partes.push(`${x.fc} células seguidas sem vir`);
+      if (x.fu >= FALTAS_ALERTA) partes.push(`${x.fu} cultos seguidos sem vir`);
+      cardCel.append(h('div',{class:'alr'}, h('div',{class:'ic', text: Math.max(x.fc,x.fu) >= 3 ? '🔴' : '🟠'}),
+        h('div',{class:'tx'}, h('b',{}, x.p.nome, x.p.tipo==='FA' && h('span',{class:'tag', text:'FA'})),
+          h('small',{text: partes.join(' · ')}),
+          h('div',{style:'font-size:12px;color:var(--muted);margin-top:4px'}, 'Célula: ', pinta('c')),
+          h('div',{style:'font-size:12px;color:var(--muted)'}, 'Culto: ', pinta('u')))));
+    }
+    app.append(h('p',{class:'legend', style:'margin-top:12px', text:`🟠 2 faltas seguidas · 🔴 3 ou mais. Conta só as semanas já lançadas de cada célula (as bolinhas são as últimas semanas, da mais antiga para a mais recente). A % da célula é a média de membros presentes ÷ membros cadastrados no mês, igual à planilha. Pessoa nova só conta a partir da semana em que foi cadastrada.`}));
+  }
+
   // ============ CURSOS E DÍZIMO ============
   const ST_TXT = { '': 'não fez', fazendo: 'fazendo', concluido: 'fez ✔' };
   const ST_NEXT = { '': 'fazendo', fazendo: 'concluido', concluido: '' };
